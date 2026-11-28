@@ -69,15 +69,6 @@ docker exec -it aowow php aowow --setup
 - For **Static Content Host** (`STATIC_HOST`): enter `localhost:81/static`.
 - When prompted that `http://localhost:81/robots.txt` cannot be accessed from inside the container, press **`c`** (*continue anyway*).
 
-Once setup finishes, **restore safe MySQL durability defaults** right away:
-```bash
-docker exec ac-database mysql -uroot -ppassword -e "
-  SET GLOBAL innodb_flush_log_at_trx_commit = 1;
-  SET GLOBAL sync_binlog = 1;
-  SET GLOBAL innodb_doublewrite = 1;
-"
-```
-
 Create your admin account when prompted and open **`http://localhost:81`** in your browser.
 
 ---
