@@ -42,9 +42,9 @@ To speed up the initial SQL import on `ac-database`, temporarily adjust your MyS
 
 ```bash
 docker exec ac-database mysql -uroot -ppassword -e "
-  SET GLOBAL innodb_flush_log_at_trx_commit = 1;
-  SET GLOBAL sync_binlog = 1;
-  SET GLOBAL innodb_doublewrite = 1;
+  SET GLOBAL innodb_flush_log_at_trx_commit = 0;
+  SET GLOBAL sync_binlog = 0;
+  SET GLOBAL innodb_doublewrite = 0;
 "
 ```
 
@@ -55,9 +55,9 @@ docker exec ac-database mysql -uroot -ppassword -e "
 
 ```bash
 docker exec ac-database mysql -uroot -ppassword -e "
-  SET GLOBAL innodb_flush_log_at_trx_commit = 0;
-  SET GLOBAL sync_binlog = 0;
-  SET GLOBAL innodb_doublewrite = 0;
+  SET GLOBAL innodb_flush_log_at_trx_commit = 1;
+  SET GLOBAL sync_binlog = 1;
+  SET GLOBAL innodb_doublewrite = 1;
 "
 ```
 
