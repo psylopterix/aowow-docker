@@ -1,12 +1,13 @@
 # aowow-docker
 
-Dockerized setup for **AoWoW** (AzerothCore Database Viewer) running on **PHP 8.4 + Apache**, paired with an automated, multi-core **MPQExtractor + FFmpeg** tool container for client assets and audio conversion.
+Dockerized setup for **AoWoW** (AzerothCore Database Viewer) running on **PHP 8.4 + Apache**, paired with an automated **MPQExtractor + FFmpeg** tool container for client assets and audio conversion.
 
 ## Features
+
 - **PHP 8.4 + Apache:** Preconfigured with `mysqli`, `gd` (FreeType + JPEG), `simplexml`, `xml`, and `mod_rewrite`.
-- **Persistent Docker Volume (`aowow_data`):** Keeps generated configuration, icons, zone maps, datasets, and audio files intact across container restarts and updates.
-- **All-in-One MPQ & Audio Tool Container (`mpq-extractor`):** Compiles `MPQExtractor` from source, extracts required DBC/Interface/Sound files in proper patch order, normalizes filenames to lowercase, and converts `.wav`/`.mp3` audio files in parallel across all CPU cores using `ffmpeg`.
-- **Seamless AzerothCore Network Integration:** Connects directly to your existing AzerothCore Docker network (`ac-database`).
+- **Persistent Docker Volume (`aowow_data`):** Keeps generated configuration, icons, zone maps, datasets, and audio files intact across restarts and updates. When you update the AoWoW container, its entrypoint syncs new application code into `aowow_data` without overwriting your `config`, `cache`, `datasets`, `setup/mpqdata`, or user-generated `static` files.
+- **All-in-One MPQ & Audio Tool Container (`mpq-extractor`):** Compiles `MPQExtractor` from source, auto-detects all installed client locales (for example `enUS`, `enGB`, `deDE`, `frFR`), and extracts DBC/Interface/Sound files in the proper base → expansion → patch order. Extracted filenames are normalized to lowercase, and audio files are converted in parallel with `ffmpeg` (up to 16 workers).
+- **Seamless AzerothCore Network Integration:** Joins your existing AzerothCore Docker network (`AC_DOCKER_NETWORK`), where `ac-database` is the AzerothCore MySQL container that also hosts the AoWoW database, so AoWoW connects to it directly.
 
 ---
 
@@ -23,8 +24,11 @@ Find your AzerothCore Docker network name:
 ```bash
 docker network ls
 ```
-Look for the network ending in `_ac-network` (e.g. `wow-server-playerbots_ac-network`).  
-Update `.env` with your `AC_DOCKER_NETWORK` (e.g. `wow-server-playerbots_ac-network`) and `WOW_DATA_DIR` (path to your WoW 3.3.5a `Data` directory).
+Look for the network ending in `_ac-network` (e.g. `wow-server-playerbots_ac-network`). Update `.env` with:
+- `AC_DOCKER_NETWORK`: the network found above (e.g. `wow-server-playerbots_ac-network`).
+- `WOW_DATA_DIR`: the path to your WoW 3.3.5a `Data` directory on the host.
+- `AOWOW_BIND_IP`: the host address to publish on. It defaults to `127.0.0.1` for local-only access; set it to `0.0.0.0` to allow access from your LAN.
+- `AOWOW_PORT`: the host port (default `81`).
 
 ### 2. Build & Start AoWoW
 ```bash
@@ -38,27 +42,31 @@ docker compose --profile tools run --rm mpq-extractor
 ```
 
 ### 4. (Recommended) Enable Temporary MySQL Setup Turbo
-To speed up the initial SQL import on `ac-database`, temporarily adjust your MySQL settings using your root credentials (replace `root` and `password` with your actual admin values):
+The AoWoW setup imports large SQL dumps. To speed up the initial import, temporarily relax the durability settings on `ac-database`. Because that container is shared with your AzerothCore server, **stop `ac-worldserver` first** so the database is idle during the turbo window:
 
 ```bash
-docker exec ac-database mysql -uroot -ppassword -e "
+docker stop ac-worldserver
+docker exec -it ac-database mysql -uroot -p -e "
   SET GLOBAL innodb_flush_log_at_trx_commit = 0;
   SET GLOBAL sync_binlog = 0;
   SET GLOBAL innodb_doublewrite = 0;
 "
 ```
 
-#### Impacts & Reset
-- **Impact:** Temporarily trades crash safety (ACID durability on sudden power loss) for maximum disk write throughput.
-- **Why this is safe during setup:** Because this is an initial database import into a fresh AoWoW database (which can simply be restarted if interrupted) and `SET GLOBAL` changes are non-persistent, there is no long-term risk to your existing `acore_world`, `acore_characters`, or `acore_auth` databases.
-- **Resetting after setup:** Once `--setup` finishes, restore safe MySQL durability defaults either by running the reset command below **or** simply restarting the database container (`docker restart ac-database`):
+`-p` prompts for the MySQL password interactively; replace `root` with your admin user if it differs.
+
+#### Impact & Reset
+- **Impact:** These settings affect every database on the shared `ac-database` container (`acore_world`, `acore_characters`, `acore_auth`, and AoWoW), not just AoWoW. They trade crash safety (ACID durability on a sudden power loss) for maximum disk write throughput, so keep the window short and leave `ac-worldserver` stopped until the settings are restored.
+- **Why this is acceptable during setup:** The initial AoWoW import writes to a fresh database that can simply be re-run if interrupted, and `SET GLOBAL` changes are non-persistent.
+- **Resetting after setup:** Once `--setup` finishes, restore the safe durability defaults with the command below. Alternatively, simply restart the database container with `docker restart ac-database`. Then start `ac-worldserver` again:
 
 ```bash
-docker exec ac-database mysql -uroot -ppassword -e "
+docker exec -it ac-database mysql -uroot -p -e "
   SET GLOBAL innodb_flush_log_at_trx_commit = 1;
   SET GLOBAL sync_binlog = 1;
   SET GLOBAL innodb_doublewrite = 1;
 "
+docker start ac-worldserver
 ```
 
 ### 5. Run the Interactive AoWoW Setup
@@ -72,20 +80,42 @@ docker exec -it aowow php aowow --setup
 Create your admin account when prompted and open **`http://localhost:81`** in your browser.
 
 ### 6. (Recommended) Runtime MySQL Buffer Pool Sizing
-The AoWoW database is ~400 MB on top of `acore_world`. If `ac-database` still uses MySQL's default 128 MB buffer pool, uncached item pages have to read from disk repeatedly. Increasing `innodb_buffer_pool_size` to **1 GB** keeps the entire AoWoW dataset in RAM:
+The AoWoW database is ~400 MB on top of `acore_world`. If `ac-database` still uses MySQL's default 128 MB buffer pool, uncached item pages have to read from disk repeatedly. Increasing `innodb_buffer_pool_size` to **1 GB** keeps the entire AoWoW dataset in RAM. On MySQL 8+, set it persistently inside the database container:
 
 ```bash
-docker exec ac-database mysql -uroot -ppassword -e "
-  SET GLOBAL innodb_buffer_pool_size = 1073741824;
+docker exec -it ac-database mysql -uroot -p -e "
+  SET PERSIST innodb_buffer_pool_size = 1073741824;
 "
 ```
-*(For persistence across `ac-database` restarts, add `--innodb-buffer-pool-size=1073741824` to your `ac-database` service command in AzerothCore's `docker-compose.yml`.)*
+
+`SET PERSIST` stores the value in `mysqld-auto.cnf`, so it survives a container restart. If you prefer to manage the setting in Compose (or use a MySQL version without `SET PERSIST`), create `docker-compose.override.yml` in your AzerothCore compose directory:
+
+```yaml
+services:
+  ac-database:
+    command: --innodb-buffer-pool-size=1073741824
+```
+
+Then recreate the database container with `docker compose up -d ac-database`.
 
 ---
 
 ## Optional: Using the Pre-Patched Fork (PHP 8.4 + AzerothCore Fixes)
-Until the upstream PRs are merged into `azerothcore/aowow`, you can build directly from the combined `all-fixes` branch:
+Until the upstream PRs are merged into `azerothcore/aowow`, you can build directly from the combined `all-fixes` branch. Build only the `aowow` service so the separate `mpq-extractor` build does not receive unused build arguments:
+
 ```bash
-docker compose build --build-arg AOWOW_REPO=https://github.com/psylopterix/aowow.git --build-arg AOWOW_BRANCH=all-fixes
+docker compose build aowow \
+  --build-arg AOWOW_REPO=https://github.com/psylopterix/aowow.git \
+  --build-arg AOWOW_BRANCH=all-fixes
 docker compose up -d
 ```
+
+### Local Development from Source
+To work directly on the AoWoW source, clone it into `./aowow-src` and use the development Compose file:
+
+```bash
+git clone -b all-fixes https://github.com/psylopterix/aowow.git aowow-src
+docker compose -f docker-compose-dev.yml up -d --build
+```
+
+This builds `Dockerfile.dev`, bind-mounts `./aowow-src` into the `aowow-dev` service, enables fast OPcache revalidation, and serves the site on `http://localhost:8081` by default (`AOWOW_DEV_PORT`, bound to `AOWOW_BIND_IP`). The development `mpq-extractor` writes client data to `./aowow-src/setup/mpqdata` instead of the `aowow_data` volume.

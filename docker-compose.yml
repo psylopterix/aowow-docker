@@ -6,7 +6,7 @@ services:
     hostname: aowow
     restart: unless-stopped
     ports:
-      - "${AOWOW_PORT:-81}:80"
+      - "${AOWOW_BIND_IP:-127.0.0.1}:${AOWOW_PORT:-81}:80"
     environment:
       - TZ=${TZ:-Europe/Berlin}
     volumes:

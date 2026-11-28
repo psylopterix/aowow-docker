@@ -1,7 +1,7 @@
 # ==========================================
 # Stage 1: Clone AoWoW source
 # ==========================================
-FROM alpine:latest AS builder
+FROM alpine:3.21 AS builder
 
 ARG AOWOW_REPO=https://github.com/azerothcore/aowow.git
 ARG AOWOW_BRANCH=master
@@ -22,17 +22,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libxml2-dev \
     && docker-php-ext-configure gd --with-freetype --with-jpeg \
     && docker-php-ext-install mysqli gd simplexml xml \
-    && docker-php-ext-enable opcache \
     && rm -rf /var/lib/apt/lists/*
 
-RUN a2enmod rewrite
+RUN a2enmod rewrite access_compat
 
 COPY opcache.ini /usr/local/etc/php/conf.d/opcache-recommended.ini
 COPY docker-entrypoint.sh /usr/local/bin/aowow-entrypoint.sh
 RUN chmod +x /usr/local/bin/aowow-entrypoint.sh
 
+COPY --from=builder /aowow-src /usr/src/aowow
 COPY --from=builder /aowow-src /var/www/html
-RUN chown -R www-data:www-data /var/www/html
+RUN chown -R www-data:www-data /usr/src/aowow /var/www/html
 
 ENTRYPOINT ["aowow-entrypoint.sh"]
 CMD ["apache2-foreground"]
