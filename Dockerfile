@@ -22,9 +22,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libxml2-dev \
     && docker-php-ext-configure gd --with-freetype --with-jpeg \
     && docker-php-ext-install mysqli gd simplexml xml \
+    && docker-php-ext-enable opcache \
     && rm -rf /var/lib/apt/lists/*
 
 RUN a2enmod rewrite
 
+COPY opcache.ini /usr/local/etc/php/conf.d/opcache-recommended.ini
+COPY docker-entrypoint.sh /usr/local/bin/aowow-entrypoint.sh
+RUN chmod +x /usr/local/bin/aowow-entrypoint.sh
+
 COPY --from=builder /aowow-src /var/www/html
 RUN chown -R www-data:www-data /var/www/html
+
+ENTRYPOINT ["aowow-entrypoint.sh"]
+CMD ["apache2-foreground"]

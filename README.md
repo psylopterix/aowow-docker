@@ -71,6 +71,16 @@ docker exec -it aowow php aowow --setup
 
 Create your admin account when prompted and open **`http://localhost:81`** in your browser.
 
+### 6. (Recommended) Runtime MySQL Buffer Pool Sizing
+The AoWoW database is ~400 MB on top of `acore_world`. If `ac-database` still uses MySQL's default 128 MB buffer pool, uncached item pages have to read from disk repeatedly. Increasing `innodb_buffer_pool_size` to **1 GB** keeps the entire AoWoW dataset in RAM:
+
+```bash
+docker exec ac-database mysql -uroot -ppassword -e "
+  SET GLOBAL innodb_buffer_pool_size = 1073741824;
+"
+```
+*(For persistence across `ac-database` restarts, add `--innodb-buffer-pool-size=1073741824` to your `ac-database` service command in AzerothCore's `docker-compose.yml`.)*
+
 ---
 
 ## Optional: Using the Pre-Patched Fork (PHP 8.4 + AzerothCore Fixes)
