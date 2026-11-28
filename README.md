@@ -38,7 +38,20 @@ docker compose --profile tools run --rm mpq-extractor
 ```
 
 ### 4. (Recommended) Enable Temporary MySQL Setup Turbo
-Initial SQL generation runs tens of thousands of single-row writes. Temporarily relaxing InnoDB disk flush and binary logging on `ac-database` cuts `--setup` time from **10+ hours down to ~1.5 hours**:
+To speed up the initial SQL import on `ac-database`, temporarily adjust your MySQL settings using your root credentials (replace `root` and `password` with your actual admin values):
+
+```bash
+docker exec ac-database mysql -uroot -ppassword -e "
+  SET GLOBAL innodb_flush_log_at_trx_commit = 1;
+  SET GLOBAL sync_binlog = 1;
+  SET GLOBAL innodb_doublewrite = 1;
+"
+```
+
+#### Impacts & Reset
+- **Impact:** Temporarily trades crash safety (ACID durability on sudden power loss) for maximum disk write throughput.
+- **Why this is safe during setup:** Because this is an initial database import into a fresh AoWoW database (which can simply be restarted if interrupted) and `SET GLOBAL` changes are non-persistent, there is no long-term risk to your existing `acore_world`, `acore_characters`, or `acore_auth` databases.
+- **Resetting after setup:** Once `--setup` finishes, restore safe MySQL durability defaults either by running the reset command below **or** simply restarting the database container (`docker restart ac-database`):
 
 ```bash
 docker exec ac-database mysql -uroot -ppassword -e "
@@ -47,7 +60,6 @@ docker exec ac-database mysql -uroot -ppassword -e "
   SET GLOBAL innodb_doublewrite = 0;
 "
 ```
-*(Replace `password` with your MySQL root password from your AzerothCore `.env`.)*
 
 ### 5. Run the Interactive AoWoW Setup
 ```bash
