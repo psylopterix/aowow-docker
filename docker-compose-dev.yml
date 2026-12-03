@@ -9,7 +9,39 @@ services:
     ports:
       - "${AOWOW_BIND_IP:-127.0.0.1}:${AOWOW_DEV_PORT:-8081}:80"
     environment:
-      - TZ=${TZ:-Europe/Berlin}
+      TZ: "${TZ:-Europe/Berlin}"
+      AOWOW_PORT: "${AOWOW_DEV_PORT:-8081}"
+      AOWOW_SITE_HOST: "${AOWOW_SITE_HOST:-}"
+      AOWOW_STATIC_HOST: "${AOWOW_STATIC_HOST:-}"
+
+      DB_HOST: "${DB_HOST:-ac-database}"
+      DB_PORT: "${DB_PORT:-3306}"
+      DB_USER: "${DB_USER:-}"
+      DB_PASS: "${DB_PASS:-}"
+
+      DB_AOWOW_HOST: "${DB_AOWOW_HOST:-${DB_HOST:-ac-database}}"
+      DB_AOWOW_PORT: "${DB_AOWOW_PORT:-${DB_PORT:-3306}}"
+      DB_AOWOW_USER: "${DB_AOWOW_USER:-${DB_USER:-}}"
+      DB_AOWOW_PASS: "${DB_AOWOW_PASS:-${DB_PASS:-}}"
+      DB_AOWOW_NAME: "${DB_AOWOW_NAME:-acore_aowow}"
+
+      DB_WORLD_HOST: "${DB_WORLD_HOST:-${DB_HOST:-ac-database}}"
+      DB_WORLD_PORT: "${DB_WORLD_PORT:-${DB_PORT:-3306}}"
+      DB_WORLD_USER: "${DB_WORLD_USER:-${DB_USER:-}}"
+      DB_WORLD_PASS: "${DB_WORLD_PASS:-${DB_PASS:-}}"
+      DB_WORLD_NAME: "${DB_WORLD_NAME:-acore_world}"
+
+      DB_AUTH_HOST: "${DB_AUTH_HOST:-${DB_HOST:-ac-database}}"
+      DB_AUTH_PORT: "${DB_AUTH_PORT:-${DB_PORT:-3306}}"
+      DB_AUTH_USER: "${DB_AUTH_USER:-${DB_USER:-}}"
+      DB_AUTH_PASS: "${DB_AUTH_PASS:-${DB_PASS:-}}"
+      DB_AUTH_NAME: "${DB_AUTH_NAME:-acore_auth}"
+
+      DB_CHAR_HOST: "${DB_CHAR_HOST:-${DB_HOST:-ac-database}}"
+      DB_CHAR_PORT: "${DB_CHAR_PORT:-${DB_PORT:-3306}}"
+      DB_CHAR_USER: "${DB_CHAR_USER:-${DB_USER:-}}"
+      DB_CHAR_PASS: "${DB_CHAR_PASS:-${DB_PASS:-}}"
+      DB_CHAR_NAME: "${DB_CHAR_NAME:-acore_characters}"
     volumes:
       - ./aowow-src:/var/www/html
     networks:

@@ -1,0 +1,717 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+/**
+ * First-run helper for the synced azerothcore/aowow master layout.
+ *
+ * Usage:
+ *   aowow-setup [--config-only] [--if-complete] [--non-interactive]
+ *
+ * Environment:
+ *   Shared DB defaults:  DB_HOST, DB_PORT, DB_USER, DB_PASS
+ *   Per database:        DB_<AOWOW|WORLD|AUTH|CHAR>_{HOST,PORT,USER,PASS,NAME}
+ *   Site URLs:           AOWOW_SITE_HOST, AOWOW_STATIC_HOST, AOWOW_PORT
+ *   Root directory:      AOWOW_ROOT (default /var/www/html)
+ */
+
+function out(string $message = ''): void
+{
+    fwrite(STDOUT, $message . PHP_EOL);
+}
+
+function err(string $message = ''): void
+{
+    fwrite(STDERR, $message . PHP_EOL);
+}
+
+function env_value(string $name): ?string
+{
+    $value = getenv($name);
+    if ($value === false || trim($value) === '')
+        return null;
+
+    return $value;
+}
+
+function is_interactive(): bool
+{
+    return @stream_isatty(STDIN);
+}
+
+function read_secret_line(): string
+{
+    $hasStty = trim((string) @shell_exec('command -v stty 2>/dev/null')) !== '';
+    if ($hasStty)
+        @shell_exec('stty -echo 2>/dev/null');
+
+    try
+    {
+        $line = fgets(STDIN);
+    }
+    finally
+    {
+        if ($hasStty)
+            @shell_exec('stty echo 2>/dev/null');
+
+        fwrite(STDOUT, PHP_EOL);
+    }
+
+    if ($line === false)
+        throw new RuntimeException('Could not read from stdin.');
+
+    return rtrim($line, "\r\n");
+}
+
+function ask_value(string $label, ?string $default = null, bool $secret = false, bool $allowEmpty = false): string
+{
+    if (!is_interactive())
+        throw new RuntimeException('Interactive input required, but stdin is not a terminal. Set the corresponding environment variable instead.');
+
+    while (true)
+    {
+        $suffix = (!$secret && $default !== null && $default !== '') ? ' [' . $default . ']' : '';
+        fwrite(STDOUT, $label . $suffix . ': ');
+        if ($secret)
+            fwrite(STDOUT, '(input hidden) ');
+
+        if ($secret)
+        {
+            $value = read_secret_line();
+        }
+        else
+        {
+            $line = fgets(STDIN);
+            if ($line === false)
+                throw new RuntimeException('Could not read from stdin.');
+            $value = rtrim($line, "\r\n");
+        }
+
+        if ($value === '' && $default !== null)
+            $value = $default;
+
+        if ($allowEmpty || $value !== '')
+            return $value;
+
+        out('A non-empty value is required.');
+    }
+}
+
+function confirm(string $question, bool $defaultYes = true): bool
+{
+    if (!is_interactive())
+        return false;
+
+    $hint = $defaultYes ? '[Y/n]' : '[y/N]';
+    while (true)
+    {
+        fwrite(STDOUT, $question . ' ' . $hint . ' ');
+        $line = fgets(STDIN);
+        if ($line === false)
+            return false;
+
+        $answer = strtolower(trim($line));
+        if ($answer === '')
+            return $defaultYes;
+        if (in_array($answer, ['y', 'yes'], true))
+            return true;
+        if (in_array($answer, ['n', 'no'], true))
+            return false;
+    }
+}
+
+function database_definitions(): array
+{
+    return [
+        'aowow'      => ['env' => 'AOWOW', 'db' => 'acore_aowow',      'prefix' => 'aowow_'],
+        'world'      => ['env' => 'WORLD', 'db' => 'acore_world',      'prefix' => ''],
+        'auth'       => ['env' => 'AUTH',  'db' => 'acore_auth',       'prefix' => ''],
+        'characters' => ['env' => 'CHAR',  'db' => 'acore_characters', 'prefix' => ''],
+    ];
+}
+
+function split_host_port(string $host, string $port): array
+{
+    // Accept DB_*_HOST="db.example.org:3307" as well as host + port separately.
+    if (preg_match('/^([^:]+):(\d+)$/', $host, $match))
+        return [$match[1], $match[2]];
+
+    return [$host, $port];
+}
+
+function resolve_databases(bool $interactive): array
+{
+    $sharedHost = env_value('DB_HOST') ?? 'ac-database';
+    $sharedPort = env_value('DB_PORT') ?? '3306';
+    [$sharedHost, $sharedPort] = split_host_port($sharedHost, $sharedPort);
+    $sharedUser = env_value('DB_USER');
+    $sharedPass = env_value('DB_PASS');
+
+    $databases = [];
+    foreach (database_definitions() as $name => $definition)
+    {
+        $env  = $definition['env'];
+        $host = env_value('DB_' . $env . '_HOST') ?? $sharedHost;
+        $port = env_value('DB_' . $env . '_PORT') ?? $sharedPort;
+        [$host, $port] = split_host_port($host, $port);
+
+        $databases[$name] = [
+            'name'            => $name,
+            'host'            => $host,
+            'port'            => $port,
+            'user'            => env_value('DB_' . $env . '_USER'),
+            'pass'            => env_value('DB_' . $env . '_PASS'),
+            'db'              => env_value('DB_' . $env . '_NAME') ?? $definition['db'],
+            'prefix'          => $definition['prefix'],
+            'uses_shared_host' => ($host === $sharedHost && $port === $sharedPort),
+        ];
+    }
+
+    $sharedCredentialsNeeded = false;
+    foreach ($databases as $database)
+        if ($database['uses_shared_host'] && ($database['user'] === null || $database['pass'] === null))
+        {
+            $sharedCredentialsNeeded = true;
+            break;
+        }
+
+    if ($sharedCredentialsNeeded && $interactive)
+    {
+        out('Enter the shared database credentials. Values already provided in the environment are reused.');
+        if ($sharedUser === null)
+            $sharedUser = ask_value('Database user (shared)');
+        if ($sharedPass === null)
+            $sharedPass = ask_value('Database password (shared)', null, true);
+    }
+
+    foreach ($databases as &$database)
+    {
+        if ($database['user'] === null)
+            $database['user'] = $sharedUser;
+        if ($database['pass'] === null)
+            $database['pass'] = $sharedPass;
+    }
+    unset($database);
+
+    foreach ($databases as &$database)
+    {
+        if ($database['user'] === null || $database['pass'] === null)
+        {
+            if (!$interactive)
+            {
+                $database['missing'] = true;
+                continue;
+            }
+
+            if (!$database['uses_shared_host'])
+                out('Database "' . $database['name'] . '" uses a distinct host ' . $database['host'] . ':' . $database['port'] . '.');
+
+            if ($database['user'] === null)
+                $database['user'] = ask_value('Database user for ' . $database['name'] . ' (' . $database['host'] . ':' . $database['port'] . ')');
+            if ($database['pass'] === null)
+                $database['pass'] = ask_value('Database password for ' . $database['name'], null, true);
+        }
+
+        $database['missing'] = ($database['user'] === null || $database['pass'] === null);
+    }
+    unset($database);
+
+    return $databases;
+}
+
+function config_payload(array $databases): string
+{
+    $config = [];
+    foreach (['aowow', 'world', 'auth'] as $name)
+    {
+        $db = $databases[$name];
+        $config[$name] = [
+            'host'   => $db['host'] . ':' . $db['port'],
+            'user'   => $db['user'],
+            'pass'   => $db['pass'],
+            'db'     => $db['db'],
+            'prefix' => $db['prefix'],
+        ];
+    }
+
+    $db = $databases['characters'];
+    $config['characters']['1'] = [
+        'host'   => $db['host'] . ':' . $db['port'],
+        'user'   => $db['user'],
+        'pass'   => $db['pass'],
+        'db'     => $db['db'],
+        'prefix' => $db['prefix'],
+    ];
+
+    $buffer  = "<?php\n\nif (!defined('AOWOW_REVISION'))\n    die('illegal access');\n\n\n";
+    foreach (['aowow', 'world', 'auth'] as $name)
+        $buffer .= '$AoWoWconf[\'' . $name . '\'] = ' . var_export($config[$name], true) . ";\n\n";
+    $buffer .= "\$AoWoWconf['characters']['1'] = " . var_export($config['characters']['1'], true) . ";\n\n";
+    $buffer .= "?>\n";
+
+    return $buffer;
+}
+
+function write_config_file(string $root, string $content): string
+{
+    $dir = $root . '/config';
+    if (!is_dir($dir) && !@mkdir($dir, 0770, true) && !is_dir($dir))
+        throw new RuntimeException('Could not create config directory: ' . $dir);
+
+    $file = $dir . '/config.php';
+    $tmp  = tempnam($dir, '.config.php.');
+    if ($tmp === false)
+        throw new RuntimeException('Could not create a temporary file in ' . $dir);
+
+    $oldUmask = umask(0077);
+    try
+    {
+        if (file_put_contents($tmp, $content, LOCK_EX) === false)
+            throw new RuntimeException('Could not write temporary config file: ' . $tmp);
+    }
+    finally
+    {
+        umask($oldUmask);
+    }
+
+    @chmod($tmp, 0660);
+    @chown($tmp, 'www-data');
+    @chgrp($tmp, 'www-data');
+
+    if (!@rename($tmp, $file))
+    {
+        @unlink($tmp);
+        throw new RuntimeException('Could not replace ' . $file . ' atomically.');
+    }
+
+    @chmod($file, 0660);
+    @chown($file, 'www-data');
+    @chgrp($file, 'www-data');
+
+    return $file;
+}
+
+function run_process(array $command, string $cwd, ?array $env = null, $stdin = null): int
+{
+    $descriptors = [0 => STDIN, 1 => STDOUT, 2 => STDERR];
+    if ($stdin !== null)
+        $descriptors[0] = $stdin;
+
+    $process = proc_open($command, $descriptors, $pipes, $cwd, $env);
+    if (!is_resource($process))
+        throw new RuntimeException('Could not start command: ' . implode(' ', $command));
+
+    return proc_close($process);
+}
+
+function connect_server(array $database): mysqli
+{
+    mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+
+    try
+    {
+        $link = new mysqli(
+            $database['host'],
+            $database['user'],
+            $database['pass'],
+            null,
+            (int) $database['port']
+        );
+    }
+    catch (mysqli_sql_exception $e)
+    {
+        throw new RuntimeException(
+            'Could not connect to MySQL at ' . $database['host'] . ':' . $database['port'] . ' as ' . $database['user'] . ': ' . $e->getMessage(),
+            0,
+            $e
+        );
+    }
+
+    $link->set_charset('utf8mb4');
+    return $link;
+}
+
+function quote_identifier(string $identifier): string
+{
+    return '`' . str_replace('`', '``', $identifier) . '`';
+}
+
+function import_sql_file(array $database, string $file, string $cwd): void
+{
+    $env = getenv();
+    if (!is_array($env))
+        $env = [];
+    $env['MYSQL_PWD'] = $database['pass'];
+
+    $command = [
+        'mysql',
+        '--host=' . $database['host'],
+        '--port=' . $database['port'],
+        '--user=' . $database['user'],
+        '--default-character-set=utf8mb4',
+        '--database=' . $database['db'],
+    ];
+
+    out('Importing ' . basename($file) . ' into ' . $database['db'] . '...');
+    $code = run_process($command, $cwd, $env, ['file', $file, 'r']);
+    if ($code !== 0)
+        throw new RuntimeException('Import failed for ' . $file . ' (mysql exit code ' . $code . ').');
+}
+
+function table_exists(mysqli $link, string $table): bool
+{
+    $stmt = $link->prepare('SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ? LIMIT 1');
+    $stmt->bind_param('s', $table);
+    $stmt->execute();
+    $result = $stmt->get_result();
+    $exists = $result->num_rows > 0;
+    $stmt->close();
+
+    return $exists;
+}
+
+function initialize_database(mysqli $link, array $database, string $root): void
+{
+    $dbName = $database['db'];
+    $quoted = quote_identifier($dbName);
+
+    $link->query('CREATE DATABASE IF NOT EXISTS ' . $quoted . ' DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
+    $link->select_db($dbName);
+
+    if (table_exists($link, 'aowow_config'))
+    {
+        out('Table aowow_config already exists; skipping SQL import.');
+        return;
+    }
+
+    $tables = [];
+    $result = $link->query('SHOW TABLES');
+    while ($row = $result->fetch_row())
+        $tables[] = $row[0];
+    $result->free();
+
+    if ($tables)
+    {
+        err('WARNING: database "' . $dbName . '" already contains tables:');
+        err('  ' . implode(', ', $tables));
+
+        if (!is_interactive())
+            throw new RuntimeException('Refusing to import into a non-empty database without an interactive confirmation.');
+
+        if (!confirm('This may overwrite existing AoWoW tables in "' . $dbName . '". Continue importing?', false))
+            throw new RuntimeException('SQL import cancelled by the user.');
+    }
+
+    $sqlDir = $root . '/setup/sql';
+    $files  = [
+        '01-db_structure.sql',
+        '02-db_initial_data.sql',
+        '03-db_initial_articles.sql',
+    ];
+
+    if (is_file($sqlDir . '/04-db_optional_mysql_only.sql'))
+        $files[] = '04-db_optional_mysql_only.sql';
+
+    foreach ($files as $file)
+    {
+        $path = $sqlDir . '/' . $file;
+        if (!is_file($path))
+            throw new RuntimeException('Required SQL file is missing: ' . $path);
+
+        import_sql_file($database, $path, $root);
+    }
+
+    if (!table_exists($link, 'aowow_config'))
+        throw new RuntimeException('SQL import completed, but table aowow_config was not created.');
+}
+
+function set_aowow_config(mysqli $link, string $key, string $value, int $cat, int $flags): void
+{
+    $stmt = $link->prepare(
+        'INSERT INTO `aowow_config` (`key`, `value`, `default`, `cat`, `flags`, `comment`) VALUES (?, ?, NULL, ?, ?, \'\') ' .
+        'ON DUPLICATE KEY UPDATE `value` = VALUES(`value`)'
+    );
+    if (!$stmt)
+        throw new RuntimeException('Could not prepare aowow_config update: ' . $link->error);
+
+    $stmt->bind_param('ssii', $key, $value, $cat, $flags);
+    $stmt->execute();
+    $stmt->close();
+}
+
+function configure_site(mysqli $link, string $root, bool $interactive): void
+{
+    $port          = env_value('AOWOW_PORT') ?? '81';
+    $defaultSite   = 'localhost:' . $port;
+    $defaultStatic = $defaultSite . '/static';
+
+    $siteHost   = env_value('AOWOW_SITE_HOST');
+    $staticHost = env_value('AOWOW_STATIC_HOST');
+
+    if ($siteHost === null)
+        $siteHost = $interactive ? ask_value('Web server host (HOST_URL)', $defaultSite) : $defaultSite;
+    if ($staticHost === null)
+        $staticHost = $interactive ? ask_value('Static content host (STATIC_URL)', $defaultStatic) : $defaultStatic;
+
+    // site_host / static_host are stored without the scheme; Cfg::site_host prepends it on load.
+    $siteHost   = preg_replace('~^https?://~i', '', rtrim($siteHost, '/'));
+    $staticHost = preg_replace('~^https?://~i', '', rtrim($staticHost, '/'));
+
+    set_aowow_config($link, 'site_host', (string) $siteHost, 1, 904);
+    set_aowow_config($link, 'static_host', (string) $staticHost, 1, 904);
+
+    out('Site host:   ' . $siteHost);
+    out('Static host: ' . $staticHost);
+
+    $localeMap = [
+        'enus' => 1,
+        'frfr' => 4,
+        'dede' => 8,
+        'zhcn' => 16,
+        'eses' => 64,
+        'ruru' => 256,
+    ];
+
+    $mask     = 0;
+    $detected = [];
+    $mpqDir   = $root . '/setup/mpqdata';
+    $entries  = is_dir($mpqDir) ? scandir($mpqDir) : [];
+
+    foreach ($entries ?: [] as $entry)
+    {
+        if ($entry === '.' || $entry === '..')
+            continue;
+
+        if (!is_dir($mpqDir . '/' . $entry))
+            continue;
+
+        $locale = strtolower($entry);
+        if (isset($localeMap[$locale]))
+        {
+            $mask |= $localeMap[$locale];
+            $detected[] = $locale;
+        }
+    }
+
+    if ($mask > 0)
+    {
+        set_aowow_config($link, 'locales', (string) $mask, 1, 1441);
+        out('Locales:     ' . implode(', ', $detected) . ' (bitmask ' . $mask . ')');
+    }
+    else
+    {
+        out('Locales:     no extracted locale folders found in setup/mpqdata; keeping the imported default.');
+    }
+}
+
+function run_aowow(string $root, string $argument): void
+{
+    out('');
+    out('==> php aowow ' . $argument);
+    $code = run_process([PHP_BINARY, 'aowow', $argument], $root);
+    if ($code !== 0)
+        throw new RuntimeException('php aowow ' . $argument . ' failed with exit code ' . $code . '.');
+}
+
+function fix_permissions(string $root): void
+{
+    foreach (['cache', 'datasets', 'static'] as $dir)
+    {
+        $path = $root . '/' . $dir;
+        if (!is_dir($path))
+            continue;
+
+        if (run_process(['chown', '-R', 'www-data:www-data', $path], $root) !== 0)
+            err('Warning: could not chown ' . $path . ' to www-data (run as root to fix this).');
+
+        if (run_process(['chmod', '-R', 'ug+rwX,o=rX', $path], $root) !== 0)
+            err('Warning: could not chmod ' . $path . '.');
+    }
+
+    $configDir  = $root . '/config';
+    $configFile = $configDir . '/config.php';
+
+    if (is_dir($configDir))
+    {
+        @chmod($configDir, 0770);
+        @chown($configDir, 'www-data');
+        @chgrp($configDir, 'www-data');
+    }
+
+    if (is_file($configFile))
+    {
+        @chmod($configFile, 0660);
+        @chown($configFile, 'www-data');
+        @chgrp($configFile, 'www-data');
+    }
+}
+
+function offer_admin(string $root, bool $nonInteractive): void
+{
+    if ($nonInteractive || !is_interactive())
+    {
+        out('Skipping admin account creation. Run "docker exec -it aowow php aowow --account" later.');
+        return;
+    }
+
+    if (!confirm('Create an administrator account now?', true))
+        return;
+
+    $code = run_process([PHP_BINARY, 'aowow', '--account'], $root);
+    if ($code !== 0)
+        err('Administrator account creation failed or was cancelled (exit code ' . $code . ').');
+}
+
+function parse_options(array $argv): array
+{
+    $options = [
+        'configOnly'     => false,
+        'ifComplete'     => false,
+        'nonInteractive' => false,
+        'help'           => false,
+        'root'           => env_value('AOWOW_ROOT') ?? '/var/www/html',
+    ];
+
+    foreach (array_slice($argv, 1) as $argument)
+    {
+        if ($argument === '--config-only' || $argument === '--write-config')
+            $options['configOnly'] = true;
+        else if ($argument === '--if-complete')
+            $options['ifComplete'] = true;
+        else if ($argument === '--non-interactive')
+            $options['nonInteractive'] = true;
+        else if ($argument === '--help' || $argument === '-h')
+            $options['help'] = true;
+        else if (str_starts_with($argument, '--root='))
+            $options['root'] = substr($argument, strlen('--root='));
+        else
+            throw new RuntimeException('Unknown argument: ' . $argument);
+    }
+
+    $options['root'] = rtrim($options['root'], '/');
+    return $options;
+}
+
+function print_help(): void
+{
+    out('Usage: aowow-setup [--config-only] [--if-complete] [--non-interactive] [--root=PATH]');
+    out('');
+    out('Creates config/config.php from DB_* environment variables (prompting on a TTY),');
+    out('creates and imports the AoWoW database if needed, configures site URLs/locales,');
+    out('then runs: php aowow --sql, php aowow --build, php aowow --update.');
+    out('');
+    out('  --config-only      Only resolve credentials and write config/config.php.');
+    out('  --if-complete      With --config-only: silently skip when credentials are incomplete.');
+    out('  --non-interactive  Never prompt. Used by docker-entrypoint.sh.');
+}
+
+$options = [];
+try
+{
+    $options = parse_options($argv);
+}
+catch (Throwable $e)
+{
+    err('[aowow-setup] ERROR: ' . $e->getMessage());
+    exit(1);
+}
+
+if ($options['help'])
+{
+    print_help();
+    exit(0);
+}
+
+$root = $options['root'];
+if ($root === '' || !is_dir($root))
+{
+    err('[aowow-setup] ERROR: AoWoW root directory not found: ' . $root);
+    exit(1);
+}
+
+if (!@chdir($root))
+{
+    err('[aowow-setup] ERROR: Could not change directory to ' . $root);
+    exit(1);
+}
+
+try
+{
+    if (!$options['configOnly'] && !is_file($root . '/setup/sql/01-db_structure.sql'))
+    {
+        out('Legacy AoWoW layout detected (setup/sql/01-db_structure.sql is missing).');
+        out('Falling back to: php aowow --setup');
+        exit(run_process([PHP_BINARY, 'aowow', '--setup'], $root));
+    }
+
+    $interactive = is_interactive() && !$options['nonInteractive'];
+    $databases   = resolve_databases($interactive);
+
+    $missing = [];
+    foreach ($databases as $name => $database)
+        if ($database['missing'] || $database['user'] === null || $database['pass'] === null)
+            $missing[] = $name;
+
+    if ($missing)
+    {
+        if ($options['configOnly'] && $options['ifComplete'])
+        {
+            out('Database credentials are incomplete; config/config.php was not created automatically.');
+            exit(0);
+        }
+
+        throw new RuntimeException(
+            'Missing database credentials for: ' . implode(', ', $missing) .
+            '. Set DB_USER/DB_PASS or the matching DB_<NAME>_USER/DB_<NAME>_PASS variables.'
+        );
+    }
+
+    $configFile = write_config_file($root, config_payload($databases));
+    out('Wrote ' . $configFile);
+
+    if ($options['configOnly'])
+        exit(0);
+
+    $link = connect_server($databases['aowow']);
+    try
+    {
+        initialize_database($link, $databases['aowow'], $root);
+        configure_site($link, $root, $interactive);
+    }
+    finally
+    {
+        $link->close();
+    }
+
+    run_aowow($root, '--sql');
+    run_aowow($root, '--build');
+    run_aowow($root, '--update');
+
+    // Reconnect: --build may take long enough for the first connection to time out.
+    $link = connect_server($databases['aowow']);
+    try
+    {
+        $link->select_db($databases['aowow']['db']);
+        set_aowow_config($link, 'maintenance', '0', 1, 132);
+        out('Maintenance mode disabled.');
+    }
+    finally
+    {
+        $link->close();
+    }
+
+    fix_permissions($root);
+    offer_admin($root, $options['nonInteractive']);
+
+    $port = env_value('AOWOW_PORT') ?? '81';
+    out('');
+    out('AoWoW setup complete. Open http://localhost:' . $port . ' in your browser.');
+    exit(0);
+}
+catch (Throwable $e)
+{
+    err('');
+    err('[aowow-setup] ERROR: ' . $e->getMessage());
+    exit(1);
+}

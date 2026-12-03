@@ -22,6 +22,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libxml2-dev \
     libicu-dev \
     libgmp-dev \
+    default-mysql-client \
     unzip \
     && docker-php-ext-configure gd --with-freetype --with-jpeg \
     && docker-php-ext-install mysqli gd simplexml xml intl gmp \
@@ -33,7 +34,8 @@ RUN a2enmod rewrite access_compat
 
 COPY opcache.ini /usr/local/etc/php/conf.d/opcache-recommended.ini
 COPY docker-entrypoint.sh /usr/local/bin/aowow-entrypoint.sh
-RUN chmod +x /usr/local/bin/aowow-entrypoint.sh
+COPY aowow-setup /usr/local/bin/aowow-setup
+RUN chmod +x /usr/local/bin/aowow-entrypoint.sh /usr/local/bin/aowow-setup
 
 COPY --from=builder /aowow-src /aowow-src
 RUN if [ -f /aowow-src/composer.json ]; then \
