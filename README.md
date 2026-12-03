@@ -4,7 +4,7 @@ Dockerized setup for **AoWoW** (AzerothCore Database Viewer) running on **PHP 8.
 
 ## Features
 
-- **PHP 8.4 + Apache:** Preconfigured with `mysqli`, `gd` (FreeType + JPEG), `simplexml`, `xml`, and `mod_rewrite`.
+- **PHP 8.4 + Apache:** Preconfigured with `mysqli`, `gd` (FreeType + JPEG), `simplexml`, `xml`, `intl`, `gmp` (optional, for account login), and `mod_rewrite`. Composer dependencies are installed automatically during the image build into `includes/libs/`.
 - **Persistent Docker Volume (`aowow_data`):** Keeps generated configuration, icons, zone maps, datasets, and audio files intact across restarts and updates. When you update the AoWoW container, its entrypoint syncs new application code into `aowow_data` without overwriting your `config`, `cache`, `datasets`, `setup/mpqdata`, or user-generated `static` files.
 - **All-in-One MPQ & Audio Tool Container (`mpq-extractor`):** Compiles `MPQExtractor` from source, auto-detects all installed client locales (for example `enUS`, `enGB`, `deDE`, `frFR`), and extracts DBC/Interface/Sound files in the proper base → expansion → patch order. Extracted filenames are normalized to lowercase, and audio files are converted in parallel with `ffmpeg` (up to 16 workers).
 - **Seamless AzerothCore Network Integration:** Joins your existing AzerothCore Docker network (`AC_DOCKER_NETWORK`), where `ac-database` is the AzerothCore MySQL container that also hosts the AoWoW database, so AoWoW connects to it directly.
@@ -34,6 +34,7 @@ Look for the network ending in `_ac-network` (e.g. `wow-server-playerbots_ac-net
 ```bash
 docker compose up -d --build
 ```
+During the image build, Composer dependencies are installed automatically into `includes/libs/`, so no manual `composer install` step is required.
 
 ### 3. Extract Client MPQ Data & Convert Audio
 Run the one-shot tool container (this extracts DBCs, icons, maps, and converts audio files in parallel):

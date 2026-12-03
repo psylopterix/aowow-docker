@@ -20,9 +20,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libjpeg-dev \
     libfreetype6-dev \
     libxml2-dev \
+    libicu-dev \
+    libgmp-dev \
+    unzip \
     && docker-php-ext-configure gd --with-freetype --with-jpeg \
-    && docker-php-ext-install mysqli gd simplexml xml \
+    && docker-php-ext-install mysqli gd simplexml xml intl gmp \
     && rm -rf /var/lib/apt/lists/*
+
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 
 RUN a2enmod rewrite access_compat
 
@@ -30,9 +35,17 @@ COPY opcache.ini /usr/local/etc/php/conf.d/opcache-recommended.ini
 COPY docker-entrypoint.sh /usr/local/bin/aowow-entrypoint.sh
 RUN chmod +x /usr/local/bin/aowow-entrypoint.sh
 
-COPY --from=builder /aowow-src /usr/src/aowow
-COPY --from=builder /aowow-src /var/www/html
-RUN chown -R www-data:www-data /usr/src/aowow /var/www/html
+COPY --from=builder /aowow-src /aowow-src
+RUN if [ -f /aowow-src/composer.json ]; then \
+        cd /aowow-src \
+        && composer install --no-dev --no-interaction --prefer-dist; \
+    fi
+
+RUN mkdir -p /usr/src/aowow \
+    && cp -a /aowow-src/. /usr/src/aowow/ \
+    && cp -a /aowow-src/. /var/www/html/ \
+    && rm -rf /aowow-src \
+    && chown -R www-data:www-data /usr/src/aowow /var/www/html
 
 ENTRYPOINT ["aowow-entrypoint.sh"]
 CMD ["apache2-foreground"]

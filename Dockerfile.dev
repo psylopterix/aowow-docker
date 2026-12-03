@@ -5,8 +5,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libjpeg-dev \
     libfreetype6-dev \
     libxml2-dev \
+    libicu-dev \
+    libgmp-dev \
     && docker-php-ext-configure gd --with-freetype --with-jpeg \
-    && docker-php-ext-install mysqli gd simplexml xml \
+    && docker-php-ext-install mysqli gd simplexml xml intl gmp \
     && rm -rf /var/lib/apt/lists/*
 
 RUN a2enmod rewrite access_compat
