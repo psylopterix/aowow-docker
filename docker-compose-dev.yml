@@ -57,6 +57,7 @@ services:
       - ./aowow-src/setup/mpqdata:/mpqdata
     environment:
       - MPQ_OUT_DIR=/mpqdata
+      - MPQ_LOCALES=${MPQ_LOCALES:-}
 
 networks:
   wow_backend_net:

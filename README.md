@@ -40,9 +40,14 @@ docker compose up -d --build
 During the image build, Composer dependencies are installed automatically into `includes/libs/`, so no manual `composer install` step is required.
 
 ### 3. Extract Client MPQ Data & Convert Audio
-Run the one-shot tool container (this extracts DBCs, icons, maps, and converts audio files in parallel):
+Run the one-shot tool container (this extracts DBCs, icons, maps, and converts audio files in parallel). You can limit extraction to specific client locales with `MPQ_LOCALES` (comma- or space-separated, case-insensitive, for example `enUS,deDE`). If unset or empty, all locales detected in `WOW_DATA_DIR` are extracted.
+
 ```bash
+# Extract all detected locales
 docker compose --profile tools run --rm mpq-extractor
+
+# Extract only selected locales
+MPQ_LOCALES="enUS,deDE" docker compose --profile tools run --rm mpq-extractor
 ```
 
 ### 4. (Recommended) Enable Temporary MySQL Setup Turbo
@@ -75,6 +80,21 @@ docker start ac-worldserver
 ### 5. Run the AoWoW Setup Helper
 ```bash
 docker exec -it aowow aowow-setup
+```
+
+### Optional: One-command host setup flow (`./setup.sh`)
+If you prefer a single host-side flow, use `./setup.sh`. It:
+- loads `.env` (and exits with clear instructions if `.env` is missing),
+- ensures the `aowow` service is running (`docker compose up -d aowow` if needed),
+- checks for extracted locale folders in `/var/www/html/setup/mpqdata` inside the container,
+- prompts you to choose locales to extract when `setup/mpqdata` is empty (or when `--extract` is passed), validating selections against locales detected in `WOW_DATA_DIR` and re-prompting on invalid entries,
+- runs `MPQ_LOCALES=<validated> docker compose --profile tools run --rm mpq-extractor`,
+- then runs `docker exec -it aowow aowow-setup` to complete DB setup/build/update and admin account creation.
+
+```bash
+./setup.sh
+# Force MPQ extraction prompt even if locale folders already exist
+./setup.sh --extract
 ```
 `aowow-setup` resolves each database from `.env` (per-database variables first, then shared `DB_*` defaults) and prompts for any missing credentials. It then:
 - writes `config/config.php` safely,
@@ -110,6 +130,7 @@ Site URLs can also be set explicitly:
 - `AOWOW_SITE_HOST`: site host without scheme (default `localhost:<AOWOW_PORT>`).
 - `AOWOW_STATIC_HOST`: static host without scheme (default `localhost:<AOWOW_PORT>/static`).
 - `AOWOW_PORT`: host port, also passed into the container for building those defaults.
+- `MPQ_LOCALES`: optional comma- or space-separated locale codes (case-insensitive, e.g. `enUS,deDE`). When set, MPQ extraction processes only those locales; when empty, all detected client locales in `WOW_DATA_DIR` are extracted. `./setup.sh` uses this as the default selection when prompting.
 
 ### 6. (Recommended) Runtime MySQL Buffer Pool Sizing
 The AoWoW database is ~400 MB on top of `acore_world`. If `ac-database` still uses MySQL's default 128 MB buffer pool, uncached item pages have to read from disk repeatedly. Increasing `innodb_buffer_pool_size` to **1 GB** keeps the entire AoWoW dataset in RAM. On MySQL 8+, set it persistently inside the database container:

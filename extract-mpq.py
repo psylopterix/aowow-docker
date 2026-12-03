@@ -1,5 +1,6 @@
 import os
 import pathlib
+import re
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -13,6 +14,13 @@ KNOWN_LOCALES = [
 ]
 
 
+def parse_mpq_locales(raw: str | None) -> list[str]:
+    if raw is None:
+        return []
+    parts = [p for p in re.split(r"[,\s]+", raw.strip()) if p]
+    return parts
+
+
 def find_ci(base: pathlib.Path, name: str):
     if not base.exists() or not base.is_dir():
         return None
@@ -20,6 +28,74 @@ def find_ci(base: pathlib.Path, name: str):
         if p.name.lower() == name.lower():
             return p
     return None
+
+
+def normalize_locale_code(code: str) -> str:
+    return "".join(ch for ch in code.lower() if ch.isalnum())
+
+
+def detect_client_locales(wow: pathlib.Path) -> list[str]:
+    locales = []
+    seen = set()
+    if not wow.exists() or not wow.is_dir():
+        return locales
+
+    for entry in sorted(wow.iterdir(), key=lambda x: x.name.lower()):
+        if not entry.is_dir():
+            continue
+        code = normalize_locale_code(entry.name)
+        if code in KNOWN_LOCALES and code not in seen:
+            locales.append(entry.name)
+            seen.add(code)
+            continue
+
+        has_locale_mpq = False
+        for child in entry.iterdir():
+            if not child.is_file():
+                continue
+            m = re.match(r"^(?:locale|speech|patch|backup|base|expansion-locale|expansion-speech|lichking-locale|lichking-speech)-([a-zA-Z]{4})", child.name, re.IGNORECASE)
+            if m and normalize_locale_code(m.group(1)) in KNOWN_LOCALES:
+                has_locale_mpq = True
+                break
+        if has_locale_mpq and code not in seen:
+            locales.append(entry.name)
+            seen.add(code)
+
+    return locales
+
+
+def resolve_requested_locales(raw: str | None, detected: list[str]) -> list[str]:
+    requested = parse_mpq_locales(raw)
+    if not requested:
+        return detected
+
+    detected_by_code = {normalize_locale_code(loc): loc for loc in detected}
+    missing = []
+    resolved = []
+    resolved_codes = set()
+    for loc in requested:
+        code = normalize_locale_code(loc)
+        if not code:
+            continue
+        actual = detected_by_code.get(code)
+        if not actual:
+            missing.append(loc)
+            continue
+        if code not in resolved_codes:
+            resolved.append(actual)
+            resolved_codes.add(code)
+
+    if missing:
+        detected_display = ", ".join(detected) if detected else "(none)"
+        missing_display = ", ".join(missing)
+        print(
+            f"WARNING: Requested MPQ locale(s) not found or unsupported: {missing_display}. "
+            f"Locales found in {WOW}: {detected_display}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    return resolved
 
 
 def run_extract(sub: str, names: list[str], out: pathlib.Path, patterns: list[str]) -> int:
@@ -81,19 +157,22 @@ def main():
         print(f"ERROR: {WOW} is empty or does not exist. Check WOW_DATA_DIR in your .env file.", file=sys.stderr)
         sys.exit(1)
 
-    detected_locales = []
-    for entry in sorted(WOW.iterdir(), key=lambda x: x.name.lower()):
-        if entry.is_dir() and entry.name.lower() in KNOWN_LOCALES:
-            detected_locales.append(entry.name)
-
+    detected_locales = detect_client_locales(WOW)
     if not detected_locales:
         print(f"ERROR: No WoW locale directories (e.g. enUS, enGB, deDE) found in {WOW}.", file=sys.stderr)
         sys.exit(1)
 
     print(f"-> Detected client locales: {', '.join(detected_locales)}", flush=True)
 
+    mpq_locales_raw = os.environ.get("MPQ_LOCALES")
+    selected_locales = resolve_requested_locales(mpq_locales_raw, detected_locales)
+    if mpq_locales_raw and mpq_locales_raw.strip():
+        print(f"-> Extracting selected locales: {', '.join(selected_locales)}", flush=True)
+    else:
+        print(f"-> Extracting all detected locales: {', '.join(selected_locales)}", flush=True)
+
     # AoWoW stores both enUS and enGB client files under setup/mpqdata/enus
-    primary_loc = next((l for l in detected_locales if l.lower() in ("enus", "engb")), detected_locales[0])
+    primary_loc = next((l for l in selected_locales if l.lower() in ("enus", "engb")), selected_locales[0])
     primary_out = BASE_OUT / ("enus" if primary_loc.lower() in ("enus", "engb") else primary_loc.lower())
 
     base_archives = [
@@ -107,10 +186,12 @@ def main():
         print(f"ERROR: No base MPQ archives (common.mpq, etc.) found in {WOW}.", file=sys.stderr)
         sys.exit(1)
 
-    for loc in detected_locales:
+    for loc in selected_locales:
         out_dir = BASE_OUT / ("enus" if loc.lower() in ("enus", "engb") else loc.lower())
         patterns = full_patterns if loc == primary_loc else loc_patterns
-        run_extract(loc, locale_archives(loc), out_dir, patterns)
+        extracted = run_extract(loc, locale_archives(loc), out_dir, patterns)
+        if extracted == 0:
+            print(f"WARNING: No locale MPQ archives extracted for {loc} from {WOW / loc}.", file=sys.stderr)
 
     audio_files = [
         p for loc_dir in BASE_OUT.iterdir() if loc_dir.is_dir()

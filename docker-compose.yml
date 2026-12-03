@@ -57,6 +57,7 @@ services:
       - aowow_data:/var/www/html
     environment:
       - MPQ_OUT_DIR=/var/www/html/setup/mpqdata
+      - MPQ_LOCALES=${MPQ_LOCALES:-}
 
 volumes:
   aowow_data:
