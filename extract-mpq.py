@@ -1,8 +1,11 @@
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 WOW = pathlib.Path("/wow-data")
@@ -142,6 +145,145 @@ def locale_archives(code: str) -> list[str]:
     ]
 
 
+def format_duration(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    if seconds >= 3600:
+        return f"{seconds // 3600}h {(seconds % 3600) // 60:02d}m"
+    if seconds >= 60:
+        return f"{seconds // 60}m {seconds % 60:02d}s"
+    return f"{seconds}s"
+
+
+def format_eta(elapsed: float, completed: int, total: int) -> str:
+    if total <= completed:
+        return "0s"
+    if completed <= 0 or elapsed <= 0:
+        return "--"
+
+    rate = completed / elapsed
+    if rate <= 0:
+        return "--"
+
+    return format_duration((total - completed) / rate)
+
+
+class AudioProgress:
+    def __init__(self, total: int):
+        self.total = total
+        self.completed = 0
+        self.current = ""
+        self.start_time = time.monotonic()
+        self.last_print_time = self.start_time
+        self.last_print_completed = 0
+        self.last_line = None
+        self.is_tty = sys.stdout.isatty()
+        self.lock = threading.Lock()
+        self.stop_event = threading.Event()
+        self.thread = threading.Thread(target=self._run, name="audio-progress", daemon=True)
+
+    def begin(self) -> None:
+        if self.is_tty:
+            self._write_line(self._render(time.monotonic()))
+        self.thread.start()
+
+    def start(self, current: str) -> None:
+        with self.lock:
+            self.current = current
+
+    def advance(self, current: str) -> None:
+        with self.lock:
+            self.completed += 1
+            self.current = current
+
+    def _run(self) -> None:
+        interval = 0.2 if self.is_tty else 0.5
+        while not self.stop_event.wait(interval):
+            self._report(time.monotonic())
+
+    def _render(self, now: float) -> str:
+        with self.lock:
+            completed = self.completed
+            current = self.current
+
+        elapsed = max(now - self.start_time, 0.0)
+        percentage = (completed / self.total * 100.0) if self.total else 100.0
+        eta = format_eta(elapsed, completed, self.total)
+        line = f"-> [{completed}/{self.total} | {percentage:.1f}% | ETA {eta}] {current}"
+
+        if self.is_tty:
+            width = shutil.get_terminal_size((120, 20)).columns
+            if len(line) > width - 1:
+                line = line[: max(1, width - 4)] + "..."
+
+        return line
+
+    def _report(self, now: float) -> None:
+        with self.lock:
+            completed = self.completed
+            total = self.total
+            last_completed = self.last_print_completed
+            last_time = self.last_print_time
+
+        if not self.is_tty and completed < total:
+            printed_recently = now - last_time < 5.0
+            if printed_recently and completed - last_completed < 500:
+                return
+
+        line = self._render(now)
+        if self.is_tty and line == self.last_line:
+            return
+
+        with self.lock:
+            self.last_print_time = now
+            self.last_print_completed = completed
+
+        self._write_line(line)
+
+    def _write_line(self, line: str) -> None:
+        if self.is_tty:
+            sys.stdout.write("\r" + line + "\x1b[K")
+        else:
+            sys.stdout.write(line + "\n")
+        sys.stdout.flush()
+        self.last_line = line
+
+    def finish(self) -> None:
+        self.stop_event.set()
+        self.thread.join()
+
+        line = self._render(time.monotonic())
+        if self.is_tty:
+            with self.lock:
+                self.last_print_time = time.monotonic()
+                self.last_print_completed = self.completed
+            self._write_line(line)
+            sys.stdout.write("\n")
+            sys.stdout.flush()
+        elif line != self.last_line:
+            self._write_line(line)
+
+    def abort(self) -> None:
+        self.stop_event.set()
+        self.thread.join()
+        if self.is_tty:
+            sys.stdout.write("\n")
+            sys.stdout.flush()
+
+
+def relative_audio_path(p: pathlib.Path) -> str:
+    try:
+        return p.relative_to(BASE_OUT).as_posix()
+    except ValueError:
+        return p.as_posix()
+
+
+def convert_audio_with_progress(p: pathlib.Path, progress: AudioProgress) -> None:
+    relative = relative_audio_path(p)
+    progress.start(relative)
+    convert_audio(p)
+    progress.advance(relative)
+
+
 def convert_audio(p: pathlib.Path):
     if p.stat().st_size == 0:
         return
@@ -208,8 +350,15 @@ def main():
     if audio_files:
         workers = min(os.cpu_count() or 4, 16)
         print(f"-> Converting {len(audio_files)} audio files in parallel using {workers} workers...", flush=True)
-        with ThreadPoolExecutor(max_workers=workers) as ex:
-            list(ex.map(convert_audio, audio_files))
+        progress = AudioProgress(len(audio_files))
+        progress.begin()
+        try:
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                list(ex.map(lambda p: convert_audio_with_progress(p, progress), audio_files))
+        except BaseException:
+            progress.abort()
+            raise
+        progress.finish()
         print("-> Audio conversion finished!", flush=True)
 
 

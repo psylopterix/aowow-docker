@@ -305,6 +305,92 @@ function run_process(array $command, string $cwd, ?array $env = null, $stdin = n
     return proc_close($process);
 }
 
+function write_stream_line(int $fd, string $line): void
+{
+    $stream = $fd === 2 ? STDERR : STDOUT;
+    fwrite($stream, $line . PHP_EOL);
+    fflush($stream);
+}
+
+function run_process_streaming(array $command, string $cwd, callable $onLine): int
+{
+    $descriptors = [0 => STDIN, 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
+    $process = proc_open($command, $descriptors, $pipes, $cwd);
+
+    if (!is_resource($process))
+        throw new RuntimeException('Could not start command: ' . implode(' ', $command));
+
+    $streams = [1 => $pipes[1], 2 => $pipes[2]];
+    foreach ($streams as $stream)
+        stream_set_blocking($stream, false);
+
+    $buffers = [1 => '', 2 => ''];
+    $open    = [1 => true, 2 => true];
+
+    $flushBuffer = static function (int $fd) use (&$buffers, $onLine): void
+    {
+        if ($buffers[$fd] !== '')
+        {
+            $onLine($fd, rtrim($buffers[$fd], "\r\n"));
+            $buffers[$fd] = '';
+        }
+    };
+
+    while ($open[1] || $open[2])
+    {
+        $read = [];
+        foreach ($streams as $fd => $stream)
+            if ($open[$fd])
+                $read[] = $stream;
+
+        if (!$read)
+            break;
+
+        $write = null;
+        $except = null;
+        $ready = @stream_select($read, $write, $except, 1, 0);
+        if ($ready === false)
+            break;
+        if ($ready === 0)
+            continue;
+
+        foreach ($read as $stream)
+        {
+            $fd = array_search($stream, $streams, true);
+            if ($fd === false)
+                continue;
+
+            $chunk = fread($stream, 8192);
+            if ($chunk === false || ($chunk === '' && feof($stream)))
+            {
+                $flushBuffer($fd);
+                $open[$fd] = false;
+                fclose($stream);
+                continue;
+            }
+            if ($chunk === '')
+                continue;
+
+            $buffers[$fd] .= $chunk;
+            while (($pos = strpos($buffers[$fd], "\n")) !== false)
+            {
+                $line = substr($buffers[$fd], 0, $pos);
+                $buffers[$fd] = substr($buffers[$fd], $pos + 1);
+                $onLine($fd, rtrim($line, "\r"));
+            }
+        }
+    }
+
+    foreach ($streams as $fd => $stream)
+    {
+        if (is_resource($stream))
+            fclose($stream);
+        $flushBuffer($fd);
+    }
+
+    return proc_close($process);
+}
+
 function connect_server(array $database): mysqli
 {
     mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
@@ -505,11 +591,65 @@ function configure_site(mysqli $link, string $root, bool $interactive): void
     }
 }
 
+function parse_subscript_list(string $text): array
+{
+    $text = preg_replace('/\s+and\s+/i', ', ', $text);
+    $items = [];
+    foreach (explode(',', $text) as $part)
+    {
+        $name = trim($part, " \t\r\n-.");
+        if ($name !== '')
+            $items[] = $name;
+    }
+    return $items;
+}
+
 function run_aowow(string $root, string $argument): void
 {
     out('');
     out('==> php aowow ' . $argument);
-    $code = run_process([PHP_BINARY, 'aowow', $argument], $root);
+
+    $inHeader = false;
+    $subscripts = [];
+    $stepIndex = 0;
+
+    $code = run_process_streaming([PHP_BINARY, 'aowow', $argument], $root, static function (int $fd, string $line) use (&$inHeader, &$subscripts, &$stepIndex): void
+    {
+        if ($fd === 1)
+        {
+            if (preg_match('/begin generation of:\s*(.*)$/i', $line, $m))
+            {
+                $inHeader = true;
+                $subscripts = parse_subscript_list($m[1]);
+            }
+            elseif ($inHeader)
+            {
+                $trimmed = trim($line);
+                if ($trimmed === '' || preg_match('/^\d{2}:\d{2}:\d{2}\b/', $trimmed))
+                {
+                    $inHeader = false;
+                }
+                else
+                {
+                    $subscripts = array_merge($subscripts, parse_subscript_list($trimmed));
+                }
+            }
+
+            if (!$inHeader && preg_match('/^\d{2}:\d{2}:\d{2}\s+\[(sql|build)\]\s+(?:filling\s+|building\s+|generating\s+|creating\s+)/i', $line))
+            {
+                $stepIndex++;
+                $total = count($subscripts);
+                if ($total > 0)
+                {
+                    $displayTotal = max($total, $stepIndex);
+                    write_stream_line(1, "\n--- [Step {$stepIndex}/{$displayTotal}] ---");
+                }
+            }
+        }
+
+        write_stream_line($fd, $line);
+    });
+
     if ($code !== 0)
         throw new RuntimeException('php aowow ' . $argument . ' failed with exit code ' . $code . '.');
 }
