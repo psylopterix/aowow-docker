@@ -1,3 +1,4 @@
 .env
 aowow-src/
 mpqdata/
+__pycache__/
