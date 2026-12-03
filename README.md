@@ -27,7 +27,7 @@ docker network ls
 ```
 Look for the network ending in `_ac-network` (e.g. `wow-server-playerbots_ac-network`). Update `.env` with:
 - `AC_DOCKER_NETWORK`: the network found above (e.g. `wow-server-playerbots_ac-network`).
-- `WOW_DATA_DIR`: the path to your WoW 3.3.5a `Data` directory on the host.
+- `WOW_DATA_DIR`: the path to your WoW 3.3.5a `Data` directory on the host. Quote the value if the path contains spaces.
 - `AOWOW_BIND_IP`: the host address to publish on. It defaults to `127.0.0.1` for local-only access; set it to `0.0.0.0` to allow access from your LAN.
 - `AOWOW_PORT`: the host port (default `81`).
 - `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASS`: shared database defaults. Leave `DB_USER` / `DB_PASS` empty to be prompted by `aowow-setup`.
@@ -40,7 +40,7 @@ docker compose up -d --build
 During the image build, Composer dependencies are installed automatically into `includes/libs/`, so no manual `composer install` step is required.
 
 ### 3. Extract Client MPQ Data & Convert Audio
-Run the one-shot tool container (this extracts DBCs, icons, maps, and converts audio files in parallel). You can limit extraction to specific client locales with `MPQ_LOCALES` (comma- or space-separated, case-insensitive, for example `enUS,deDE`). If unset or empty, all locales detected in `WOW_DATA_DIR` are extracted.
+Run the one-shot tool container (this extracts DBCs, icons, maps, and converts audio files in parallel). You can limit extraction to specific client locales with `MPQ_LOCALES` (comma- or space-separated, case-insensitive, for example `enUS,deDE`). If unset or empty, all locales detected in `WOW_DATA_DIR` are extracted. If an English locale (`enUS`/`enGB`) is selected, it becomes the primary locale (`enUS` preferred); otherwise the first selected locale is primary. The primary locale receives the full `Interface` extraction, while the other selected locales receive the shared DBC/Sound files plus `GlobalStrings` and `WorldMap`.
 
 ```bash
 # Extract all detected locales
@@ -83,13 +83,15 @@ docker exec -it aowow aowow-setup
 ```
 
 ### Optional: One-command host setup flow (`./setup.sh`)
-If you prefer a single host-side flow, use `./setup.sh`. It:
-- loads `.env` (and exits with clear instructions if `.env` is missing),
-- ensures the `aowow` service is running (`docker compose up -d aowow` if needed),
+If you prefer a single host-side flow, use `./setup.sh` from an interactive terminal. It:
+- reads `.env` (and exits with clear instructions if `.env` is missing or unreadable),
+- ensures `WOW_DATA_DIR` is set, then ensures the `aowow` service is running (`docker compose up -d aowow` if needed),
 - checks for extracted locale folders in `/var/www/html/setup/mpqdata` inside the container,
-- prompts you to choose locales to extract when `setup/mpqdata` is empty (or when `--extract` is passed), validating selections against locales detected in `WOW_DATA_DIR` and re-prompting on invalid entries,
-- runs `MPQ_LOCALES=<validated> docker compose --profile tools run --rm mpq-extractor`,
+- prompts you to choose locales to extract when no extracted locale folders are found (or when `--extract` is passed), validating selections against locales detected in `WOW_DATA_DIR` and re-prompting on invalid entries,
+- runs `MPQ_LOCALES=<validated> docker compose --profile tools run --rm -T mpq-extractor`,
 - then runs `docker exec -it aowow aowow-setup` to complete DB setup/build/update and admin account creation.
+
+`./setup.sh` uses `MPQ_LOCALES` from `.env` (or your shell environment) as the default at the locale prompt. It exits with an error instead of hanging if it is run without a terminal.
 
 ```bash
 ./setup.sh

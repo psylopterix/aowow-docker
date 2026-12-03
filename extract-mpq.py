@@ -35,33 +35,36 @@ def normalize_locale_code(code: str) -> str:
 
 
 def detect_client_locales(wow: pathlib.Path) -> list[str]:
+    if not wow.exists() or not wow.is_dir():
+        return []
+
     locales = []
     seen = set()
-    if not wow.exists() or not wow.is_dir():
-        return locales
-
     for entry in sorted(wow.iterdir(), key=lambda x: x.name.lower()):
         if not entry.is_dir():
             continue
-        code = normalize_locale_code(entry.name)
+        code = entry.name.lower()
         if code in KNOWN_LOCALES and code not in seen:
-            locales.append(entry.name)
-            seen.add(code)
-            continue
-
-        has_locale_mpq = False
-        for child in entry.iterdir():
-            if not child.is_file():
-                continue
-            m = re.match(r"^(?:locale|speech|patch|backup|base|expansion-locale|expansion-speech|lichking-locale|lichking-speech)-([a-zA-Z]{4})", child.name, re.IGNORECASE)
-            if m and normalize_locale_code(m.group(1)) in KNOWN_LOCALES:
-                has_locale_mpq = True
-                break
-        if has_locale_mpq and code not in seen:
             locales.append(entry.name)
             seen.add(code)
 
     return locales
+
+
+def canonical_output_locale(locale: str) -> str:
+    # AoWoW stores both enUS and enGB client files under setup/mpqdata/enus
+    code = normalize_locale_code(locale)
+    return "enus" if code in ("enus", "engb") else code
+
+
+def select_primary_locale(locales: list[str]) -> str:
+    # Prefer enUS, then enGB, so the English locale files always win over other
+    # locales when both map to setup/mpqdata/enus.
+    for preferred in ("enus", "engb"):
+        for locale in locales:
+            if normalize_locale_code(locale) == preferred:
+                return locale
+    return locales[0]
 
 
 def resolve_requested_locales(raw: str | None, detected: list[str]) -> list[str]:
@@ -76,6 +79,7 @@ def resolve_requested_locales(raw: str | None, detected: list[str]) -> list[str]
     for loc in requested:
         code = normalize_locale_code(loc)
         if not code:
+            missing.append(loc)
             continue
         actual = detected_by_code.get(code)
         if not actual:
@@ -89,7 +93,7 @@ def resolve_requested_locales(raw: str | None, detected: list[str]) -> list[str]
         detected_display = ", ".join(detected) if detected else "(none)"
         missing_display = ", ".join(missing)
         print(
-            f"WARNING: Requested MPQ locale(s) not found or unsupported: {missing_display}. "
+            f"ERROR: Requested MPQ locale(s) not found or unsupported: {missing_display}. "
             f"Locales found in {WOW}: {detected_display}",
             file=sys.stderr,
         )
@@ -142,7 +146,7 @@ def convert_audio(p: pathlib.Path):
     if p.stat().st_size == 0:
         return
     out = pathlib.Path(str(p) + "_")
-    if p.suffix == ".wav":
+    if p.suffix.lower() == ".wav":
         cmd = ["ffmpeg", "-loglevel", "error", "-y", "-i", str(p), "-acodec", "libvorbis", "-f", "ogg", str(out)]
     else:
         cmd = ["ffmpeg", "-loglevel", "error", "-y", "-i", str(p), "-acodec", "libmp3lame", "-f", "mp3", str(out)]
@@ -153,8 +157,8 @@ def convert_audio(p: pathlib.Path):
 
 
 def main():
-    if not WOW.exists() or not any(WOW.iterdir()):
-        print(f"ERROR: {WOW} is empty or does not exist. Check WOW_DATA_DIR in your .env file.", file=sys.stderr)
+    if not WOW.is_dir() or not any(WOW.iterdir()):
+        print(f"ERROR: {WOW} is empty, missing, or not a directory. Check WOW_DATA_DIR in your .env file.", file=sys.stderr)
         sys.exit(1)
 
     detected_locales = detect_client_locales(WOW)
@@ -171,9 +175,8 @@ def main():
     else:
         print(f"-> Extracting all detected locales: {', '.join(selected_locales)}", flush=True)
 
-    # AoWoW stores both enUS and enGB client files under setup/mpqdata/enus
-    primary_loc = next((l for l in selected_locales if l.lower() in ("enus", "engb")), selected_locales[0])
-    primary_out = BASE_OUT / ("enus" if primary_loc.lower() in ("enus", "engb") else primary_loc.lower())
+    primary_loc = select_primary_locale(selected_locales)
+    primary_out = BASE_OUT / canonical_output_locale(primary_loc)
 
     base_archives = [
         "common.mpq", "common-2.mpq", "expansion.mpq", "lichking.mpq",
@@ -186,8 +189,11 @@ def main():
         print(f"ERROR: No base MPQ archives (common.mpq, etc.) found in {WOW}.", file=sys.stderr)
         sys.exit(1)
 
-    for loc in selected_locales:
-        out_dir = BASE_OUT / ("enus" if loc.lower() in ("enus", "engb") else loc.lower())
+    # Extract the primary locale last so it wins when another locale (enGB)
+    # writes into the same setup/mpqdata/enus output directory.
+    ordered_locales = [loc for loc in selected_locales if loc != primary_loc] + [primary_loc]
+    for loc in ordered_locales:
+        out_dir = BASE_OUT / canonical_output_locale(loc)
         patterns = full_patterns if loc == primary_loc else loc_patterns
         extracted = run_extract(loc, locale_archives(loc), out_dir, patterns)
         if extracted == 0:
@@ -196,7 +202,7 @@ def main():
     audio_files = [
         p for loc_dir in BASE_OUT.iterdir() if loc_dir.is_dir()
         for sound_dir in [loc_dir / "sound"] if sound_dir.exists()
-        for p in sound_dir.rglob("*") if p.is_file() and p.suffix in (".wav", ".mp3")
+        for p in sound_dir.rglob("*") if p.is_file() and p.suffix.lower() in (".wav", ".mp3")
     ]
 
     if audio_files:
