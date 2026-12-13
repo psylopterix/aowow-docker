@@ -174,3 +174,7 @@ docker compose -f docker-compose-dev.yml up -d --build
 ```
 
 This builds `Dockerfile.dev`, bind-mounts `./aowow-src` into the `aowow-dev` service, enables fast OPcache revalidation, and serves the site on `http://localhost:8081` by default (`AOWOW_DEV_PORT`, bound to `AOWOW_BIND_IP`). The development `mpq-extractor` writes client data to `./aowow-src/setup/mpqdata` instead of the `aowow_data` volume. Run the setup helper against the development container with `docker exec -it aowow-dev aowow-setup`; it uses `AOWOW_DEV_PORT` for the default site URLs.
+
+### Reverse Proxy (Traefik)
+
+To run behind Traefik without exposing host ports, copy `docker-compose.override.yml.example` to `docker-compose.override.yml` and set `AOWOW_TRAEFIK_HOST` in `.env` (defaults to `aowow.localhost`).
