@@ -1,0 +1,7 @@
+services:
+  aowow-dev:
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.aowow-dev.rule=Host(`${AOWOW_TRAEFIK_HOST:-aowow.localhost}`)"
+      - "traefik.http.routers.aowow-dev.entrypoints=web"
+      - "traefik.http.services.aowow-dev.loadbalancer.server.port=80"

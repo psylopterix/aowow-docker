@@ -30,7 +30,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 
-RUN a2enmod rewrite access_compat
+RUN a2enmod rewrite access_compat setenvif headers \
+    && printf "SetEnvIf X-Forwarded-Proto \"https\" HTTPS=on\n" > /etc/apache2/conf-available/reverse-proxy-https.conf \
+    && a2enconf reverse-proxy-https
 
 COPY opcache.ini /usr/local/etc/php/conf.d/opcache-recommended.ini
 COPY docker-entrypoint.sh /usr/local/bin/aowow-entrypoint.sh
@@ -38,6 +40,8 @@ COPY aowow-setup /usr/local/bin/aowow-setup
 RUN chmod +x /usr/local/bin/aowow-entrypoint.sh /usr/local/bin/aowow-setup
 
 COPY --from=builder /aowow-src /aowow-src
+COPY patch-locale.php /tmp/patch-locale.php
+RUN php /tmp/patch-locale.php && rm -f /tmp/patch-locale.php
 RUN if [ -f /aowow-src/composer.json ]; then \
         cd /aowow-src \
         && composer install --no-dev --no-interaction --prefer-dist; \

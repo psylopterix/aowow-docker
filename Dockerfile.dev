@@ -12,7 +12,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && docker-php-ext-install mysqli gd simplexml xml intl gmp \
     && rm -rf /var/lib/apt/lists/*
 
-RUN a2enmod rewrite access_compat
+RUN a2enmod rewrite access_compat setenvif headers \
+    && printf "SetEnvIf X-Forwarded-Proto \"https\" HTTPS=on\n" > /etc/apache2/conf-available/reverse-proxy-https.conf \
+    && a2enconf reverse-proxy-https
 
 COPY opcache.ini /usr/local/etc/php/conf.d/opcache-recommended.ini
 RUN printf "\nopcache.revalidate_freq=1\n" >> /usr/local/etc/php/conf.d/opcache-recommended.ini
