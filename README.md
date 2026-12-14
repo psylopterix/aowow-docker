@@ -178,3 +178,18 @@ This builds `Dockerfile.dev`, bind-mounts `./aowow-src` into the `aowow-dev` ser
 ### Reverse Proxy (Traefik)
 
 To run behind Traefik without exposing host ports, copy `docker-compose.override.yml.example` to `docker-compose.override.yml` and set `AOWOW_TRAEFIK_HOST` in `.env` (defaults to `aowow.localhost`).
+
+
+#### Using HTTPS behind a Reverse Proxy
+
+1. Do **not** include `http://` or `https://` in `AOWOW_SITE_HOST` / `AOWOW_STATIC_HOST` (AoWoW prepends the scheme automatically). Use hostnames only, e.g.:
+   ```env
+   AOWOW_SITE_HOST=aowow.localhost
+   AOWOW_STATIC_HOST=aowow.localhost/static
+   ```
+2. If AoWoW was already initialized earlier, update the existing database values in `aowow_config` as well and restart the container:
+   ```sql
+   UPDATE aowow_config SET value='aowow.localhost' WHERE `key`='SITE_HOST';
+   UPDATE aowow_config SET value='aowow.localhost/static' WHERE `key`='STATIC_HOST';
+   ```
+   *(Replace `aowow.localhost` with your public domain if applicable.)*
